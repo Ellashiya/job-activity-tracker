@@ -1,0 +1,10 @@
+{
+  "name": "job-activity-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "취업 활동 정량화 페이지",
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+# 백업 파일에는 회사명(대외비)이 들어 있다
+job-activity-backup-*.json
+*.backup.json
+# 서비스 계정 키 같은 비밀 파일
+*serviceAccount*.json
+.env
