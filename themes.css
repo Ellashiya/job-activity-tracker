@@ -1,0 +1,63 @@
+/* 기본 디자인: 네온 (게임 화면 같은 다크 대시보드, 그라데이션 없이 단색).
+   <html data-design="neon">에 적용한다. style.css 뒤에 불러온다. */
+
+:root[data-design="neon"] {
+  color-scheme: dark;
+  --bg: #0c0e1d;
+  --surface: #151833;
+  --ink: #eceeff;
+  --muted: #8c91bd;
+  --line: #262a4d;
+  --accent: #8b6cff;
+  --accent-soft: #231f4d;
+  --on-accent: #ffffff;
+  --cyan: #22d3ee;
+  --ok: #36e39a;
+  --ok-soft: #10301f;
+  --warn: #ffc857;
+  --danger: #ff6b8b;
+  --shadow: none;
+}
+[data-design="neon"] body { background: var(--bg); }
+[data-design="neon"] .top { background: rgb(12 14 29 / 0.85); backdrop-filter: blur(10px); border-bottom-color: var(--line); }
+[data-design="neon"] .top h1 { letter-spacing: 0.02em; font-weight: 800; }
+[data-design="neon"] .top h1::before { content: "▶ "; color: var(--cyan); }
+[data-design="neon"] .card,
+[data-design="neon"] .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+[data-design="neon"] h2 { color: var(--cyan); text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.8rem; }
+[data-design="neon"] .tile b { font-size: 1.8rem; color: #b4a2ff; }
+[data-design="neon"] .btn { background: #1c2044; border-color: #2e3366; }
+[data-design="neon"] .btn:hover { border-color: var(--cyan); box-shadow: 0 0 0 3px rgb(34 211 238 / 0.15); }
+[data-design="neon"] .btn.big { color: var(--cyan); border-color: rgb(34 211 238 / 0.45); }
+[data-design="neon"] .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+[data-design="neon"] .btn.ghost { background: transparent; border-color: transparent; }
+[data-design="neon"] .badge { background: rgb(34 211 238 / 0.12); color: var(--cyan); }
+[data-design="neon"] .cheer {
+  background: rgb(139 108 255 / 0.16); border: 1px solid rgb(139 108 255 / 0.55);
+  border-radius: 16px; box-shadow: 0 0 20px rgb(139 108 255 / 0.2);
+}
+[data-design="neon"] .bar { background: #22264a; }
+[data-design="neon"] .bar > i { background: var(--accent); box-shadow: 0 0 8px rgb(139 108 255 / 0.7); }
+[data-design="neon"] .bar.met > i { background: var(--ok); box-shadow: 0 0 8px rgb(54 227 154 / 0.6); }
+[data-design="neon"] .bar.milestone > i { background: var(--warn); box-shadow: 0 0 8px rgb(255 200 87 / 0.5); }
+[data-design="neon"] .chart-bar { background: var(--accent); box-shadow: 0 0 10px rgb(139 108 255 / 0.45); }
+[data-design="neon"] .chart-col.picked .chart-bar:not(.zero) { background: var(--cyan); box-shadow: 0 0 10px rgb(34 211 238 / 0.6); }
+[data-design="neon"] .chart-bar.zero { box-shadow: none; background: var(--line); }
+[data-design="neon"] .chart-value { color: var(--ink); }
+[data-design="neon"] .heat i { background: #1d2144; }
+[data-design="neon"] .heat i.lv1, [data-design="neon"] .heat-legend i.lv1 { background: #164d4f; }
+[data-design="neon"] .heat i.lv2, [data-design="neon"] .heat-legend i.lv2 { background: #1a8b86; }
+[data-design="neon"] .heat i.lv3, [data-design="neon"] .heat-legend i.lv3 { background: #22c3bd; }
+[data-design="neon"] .heat i.lv4, [data-design="neon"] .heat-legend i.lv4 { background: #5cf3e6; box-shadow: 0 0 6px #5cf3e6; }
+[data-design="neon"] .heat i.future { background: transparent; border-color: var(--line); }
+[data-design="neon"] .seg { background: #11142b; }
+[data-design="neon"] .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+[data-design="neon"] .choices label { background: #11142b; border-color: #2e3366; }
+[data-design="neon"] .choices label:has(input:checked) { background: var(--accent); border-color: var(--accent); color: #fff; }
+[data-design="neon"] .bottom-nav { background: rgb(17 20 43 / 0.94); backdrop-filter: blur(10px); }
+[data-design="neon"] .bottom-nav button[aria-current="page"] { background: rgb(139 108 255 / 0.2); color: #c4b5fd; }
+[data-design="neon"] input[type="text"], [data-design="neon"] input[type="url"], [data-design="neon"] input[type="number"],
+[data-design="neon"] input[type="date"], [data-design="neon"] select, [data-design="neon"] textarea { background: #0f1228; border-color: #2e3366; }
+[data-design="neon"] input:focus, [data-design="neon"] select:focus, [data-design="neon"] textarea:focus { outline: 2px solid var(--cyan); outline-offset: 1px; }
+[data-design="neon"] .celebrate-card { background: var(--surface); border: 1px solid var(--accent); box-shadow: 0 0 40px rgb(139 108 255 / 0.5); }
+[data-design="neon"] .toast { background: #eceeff; color: #0c0e1d; }

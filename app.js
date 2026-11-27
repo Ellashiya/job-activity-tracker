@@ -7,6 +7,7 @@ import { normalizeActivity, normalizeLog, normalizeApplication, STATUSES } from 
 import { activitySummary, applicationSummary, groupActivities, dailySeries, sumLogs, bucketSeries } from './src/stats.js';
 import { createMemoryBackend } from './src/memory-backend.js';
 import { demoSeed } from './src/demo-seed.js';
+import { guessType, availablePresets } from './src/presets.js';
 import { streaks, weekCompare, heatmap, heatLevel, crossed, MILESTONES, achievedMilestones } from './src/motivation.js';
 
 const TYPE_LABEL = { count: '개수', time: '시간', note: '메모·링크' };
@@ -174,6 +175,8 @@ function render() {
       if (field && 'value' in field) field.value = value;
     }
   }
+  // 되살린 활동 이름으로 기록 형태 추측을 다시 맞춘다
+  document.getElementById('quick-name')?.dispatchEvent(new Event('input'));
   if (focusId) document.getElementById(focusId)?.focus();
 }
 
@@ -234,11 +237,8 @@ function renderRecord() {
 
   const groups = groupActivities(state.activities);
   if (groups.length === 0) {
-    wrap.append(el('div', { class: 'card empty' },
-      el('p', { text: '아직 기록할 활동이 없어요.' }),
-      el('p', { class: 'small', text: '활동 탭에서 직무·분류와 활동을 직접 만들어 보세요. 예: 버그 리포트(개수), 공부(시간), 작동 영상(링크)' }),
-      el('button', { class: 'btn primary', type: 'button', text: '활동 만들러 가기', onclick: () => { state.tab = 'manage'; state.editingActivity = 'new'; render(); } }),
-    ));
+    wrap.append(el('p', { class: 'muted', text: '아직 기록할 활동이 없어요. 이름만 적거나 예시를 누르면 바로 시작할 수 있어요.' }));
+    wrap.append(renderQuickAdd());
     return wrap;
   }
 
@@ -247,6 +247,10 @@ function renderRecord() {
     wrap.append(el('h2', { text: g.group || '분류 없음' }));
     for (const a of g.items) wrap.append(renderRecordCard(a));
   }
+  wrap.append(el('button', {
+    class: 'btn add-more', type: 'button', text: '+ 활동 추가',
+    onclick: () => { state.tab = 'manage'; render(); document.getElementById('quick-name')?.focus(); },
+  }));
 
   // 그날 기록 목록
   const dayLogs = state.logs.filter((l) => l.date === state.date).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
@@ -773,9 +777,7 @@ function renderAppForm(app) {
 // ── 활동 탭 (활동 만들기·관리, 계정) ──
 function renderManage() {
   const wrap = el('div');
-  wrap.append(el('p', { class: 'small muted', text: '직무와 활동은 직접 정해요. 분류에 직무 이름(예: 기획, QA)을 적으면 묶어서 보여 줘요. 아직 정하지 않았다면 비워 두세요.' }));
-  if (state.editingActivity === 'new') wrap.append(renderActivityForm(null));
-  else wrap.append(el('button', { class: 'btn primary', type: 'button', text: '+ 활동 만들기', onclick: () => { state.editingActivity = 'new'; render(); } }));
+  wrap.append(renderQuickAdd());
 
   const active = state.activities.filter((a) => !a.archived);
   const archived = state.activities.filter((a) => a.archived);
@@ -894,6 +896,94 @@ function renderActivityForm(a) {
     el('div', { class: 'row' },
       el('button', { class: 'btn primary', type: 'submit', text: a ? '저장' : '만들기' }),
       el('button', { class: 'btn ghost', type: 'button', text: '취소', onclick: () => { state.editingActivity = null; render(); } })),
+  );
+  syncGoalInputs(form);
+  return form;
+}
+
+// 활동 빠르게 추가하기: 이름만 적고 추가. 기록 형태는 이름을 보고 미리 골라 둔다.
+const TYPE_HINT = {
+  count: '누를 때마다 +1씩 세요',
+  time: '+30분, +1시간으로 쌓아요',
+  note: '한 줄 메모나 링크로 남겨요',
+};
+
+function createActivity(value) {
+  save(state.backend.add('activities', { ...value, archived: false, createdAt: Date.now() }));
+  toast(`"${value.name}" 추가! 기록 탭에서 바로 눌러 보세요`);
+}
+
+function renderQuickAdd() {
+  const err = el('p', { class: 'error', hidden: true });
+  const hint = el('p', { class: 'small muted type-hint', text: TYPE_HINT.count });
+  const groups = [...new Set(state.activities.map((x) => x.group).filter(Boolean))];
+
+  const pickType = (t, byUser) => {
+    const r = form.querySelector(`input[name="type"][value="${t}"]`);
+    if (r) r.checked = true;
+    if (byUser) form.dataset.picked = '1';
+    hint.textContent = TYPE_HINT[t];
+    syncGoalInputs(form);
+  };
+
+  const form = el('form', {
+    class: 'card quick-add',
+    'data-key': 'act-new',
+    onsubmit: (e) => {
+      e.preventDefault();
+      const v = formValues(form);
+      let goalAmount = v.goalAmount;
+      if (v.type === 'time') {
+        const total = Number(v.goalHours || 0) * 60 + Number(v.goalMinutes || 0);
+        goalAmount = total > 0 ? total : '';
+      }
+      const r = normalizeActivity({ name: v.name, type: v.type, group: v.group, goal: { amount: goalAmount, period: v.goalPeriod } });
+      if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
+      // 저장하면 화면이 바로 다시 그려질 수 있으니, 적던 이름은 저장 전에 비운다
+      form.reset();
+      delete form.dataset.picked;
+      createActivity(r.value);
+      render();
+      document.getElementById('quick-name')?.focus();
+    },
+  });
+
+  const typeChoices = el('div', { class: 'choices', role: 'radiogroup', 'aria-label': '기록 형태' });
+  for (const t of ['count', 'time', 'note']) {
+    typeChoices.append(el('label', {},
+      el('input', { type: 'radio', name: 'type', value: t, checked: t === 'count', onchange: () => pickType(t, true) }),
+      TYPE_LABEL[t]));
+  }
+
+  const presets = availablePresets(state.activities);
+  form.append(
+    el('div', { class: 'inline' },
+      el('input', {
+        type: 'text', name: 'name', id: 'quick-name', maxlength: 40, autocomplete: 'off', enterkeyhint: 'done',
+        'aria-label': '활동 이름', placeholder: '무엇을 기록할까요? 예: 버그 리포트',
+        oninput: (e) => { if (!form.dataset.picked) pickType(guessType(e.target.value), false); },
+      }),
+      el('button', { class: 'btn primary', type: 'submit', text: '추가' })),
+    el('div', { class: 'quick-type' }, typeChoices, hint),
+    err,
+    el('details', { class: 'more' },
+      el('summary', { text: '분류·목표도 정하기 (선택)' }),
+      el('label', { class: 'field' }, el('span', { text: '분류 / 직무' }),
+        el('input', { type: 'text', name: 'group', maxlength: 20, list: 'quick-group-list', placeholder: '비워 두면 "분류 없음"' }),
+        el('datalist', { id: 'quick-group-list' }, ...groups.map((g) => el('option', { value: g })))),
+      el('div', { class: 'field' }, el('span', { text: '목표' }),
+        el('div', { class: 'inline' },
+          el('select', { name: 'goalPeriod', 'aria-label': '목표 기간' },
+            ...['day', 'week', 'month'].map((p) => el('option', { value: p, text: GOAL_PERIOD_LABEL[p], selected: p === 'week' }))),
+          el('input', { type: 'number', name: 'goalAmount', 'data-goal': 'plain', min: 1, step: 1, inputmode: 'numeric', 'aria-label': '목표 숫자', placeholder: '비워 두면 목표 없음' }),
+          el('input', { type: 'number', name: 'goalHours', 'data-goal': 'time', min: 0, step: 1, inputmode: 'numeric', 'aria-label': '목표 시간', placeholder: '시간' }),
+          el('input', { type: 'number', name: 'goalMinutes', 'data-goal': 'time', min: 0, max: 59, step: 1, inputmode: 'numeric', 'aria-label': '목표 분', placeholder: '분' })))),
+    presets.length > 0 && el('div', { class: 'presets' },
+      el('div', { class: 'small muted', text: '누르면 바로 추가돼요' }),
+      el('div', { class: 'preset-chips' }, ...presets.map((p) => el('button', {
+        type: 'button', class: 'preset',
+        onclick: () => createActivity({ name: p.name, type: p.type, group: '', goal: null }),
+      }, el('span', { text: `+ ${p.name}` }), el('small', { text: TYPE_LABEL[p.type] }))))),
   );
   syncGoalInputs(form);
   return form;
