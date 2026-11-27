@@ -43,6 +43,12 @@ export function inRange(key, range) {
   return key >= range.from && key <= range.to;
 }
 
+// 그 달 1일 기준으로 n달 옮긴다 (key는 1일이어야 한다)
+export function addMonths(key, n) {
+  const d = fromKey(key);
+  return toKey(new Date(d.getFullYear(), d.getMonth() + n, 1));
+}
+
 export function lastDays(today, n) {
   return Array.from({ length: n }, (_, i) => addDays(today, i - n + 1));
 }

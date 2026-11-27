@@ -4,8 +4,10 @@ import { firebaseConfig, isConfigured } from './firebase-config.js';
 import { toKey, periodRange, inRange } from './src/dates.js';
 import { formatAmount, formatMinutes, safeLink } from './src/format.js';
 import { normalizeActivity, normalizeLog, normalizeApplication, STATUSES } from './src/validate.js';
-import { activitySummary, applicationSummary, groupActivities, dailySeries, sumLogs } from './src/stats.js';
+import { activitySummary, applicationSummary, groupActivities, dailySeries, sumLogs, bucketSeries } from './src/stats.js';
 import { createMemoryBackend } from './src/memory-backend.js';
+import { demoSeed } from './src/demo-seed.js';
+import { streaks, weekCompare, heatmap, heatLevel, crossed, MILESTONES, achievedMilestones } from './src/motivation.js';
 
 const TYPE_LABEL = { count: '개수', time: '시간', note: '메모·링크' };
 const PERIOD_LABEL = { day: '오늘', week: '이번 주', month: '이번 달', all: '전체' };
@@ -29,6 +31,10 @@ const state = {
   editingActivity: null, // 'new' | 활동 id | null
   editingApp: null, // 'new' | 지원 id | null
   showCompany: false,
+  showAllBadges: false,
+  chartActivity: null, // 그래프로 볼 활동 id
+  chartUnit: 'day', // day | week | month
+  chartPick: null, // 그래프에서 고른 칸 번호
   error: '',
 };
 
@@ -80,7 +86,7 @@ function formValues(form) {
 async function start() {
   const demo = new URLSearchParams(location.search).has('demo');
   if (demo) {
-    useBackend(createMemoryBackend(), { displayName: '체험 모드' });
+    useBackend(createMemoryBackend(demoSeed(today())), { displayName: '체험 모드' });
     return;
   }
   if (!isConfigured) {
@@ -210,6 +216,9 @@ function renderLogin() {
 function renderRecord() {
   const wrap = el('div');
   const t = today();
+  if (state.backend.kind === 'memory') {
+    wrap.append(el('p', { class: 'demo-note', text: '체험 모드예요. 샘플 데이터가 들어 있고, 눌러 보며 바꿔도 새로고침하면 처음 상태로 돌아가요.' }));
+  }
   wrap.append(el('div', { class: 'datebar' },
     el('input', {
       type: 'date', id: 'date', value: state.date, max: t, 'aria-label': '기록할 날짜',
@@ -233,6 +242,7 @@ function renderRecord() {
     return wrap;
   }
 
+  wrap.append(renderCheer());
   for (const g of groups) {
     wrap.append(el('h2', { text: g.group || '분류 없음' }));
     for (const a of g.items) wrap.append(renderRecordCard(a));
@@ -314,14 +324,91 @@ function renderLogForm(a) {
 }
 
 function addLog(a, input, errEl) {
-  const r = normalizeLog(input, a, today());
+  const t = today();
+  const r = normalizeLog(input, a, t);
   if (!r.ok) {
     if (errEl) { errEl.textContent = r.error; errEl.hidden = false; } else toast(r.error);
     return false;
   }
-  save(state.backend.add('logs', { ...r.value, activityId: a.id, createdAt: Date.now() }));
-  toast(`${a.name} ${formatAmount(a.type, r.value.amount)} 기록`);
+  // 저장 전 상태를 기억해 두고, 이번 기록으로 넘은 것이 있으면 축하한다
+  // (저장소에 따라 저장 직후 state.logs가 바로 바뀌기도 해서, 저장 전 사본으로 계산한다)
+  const before = [...state.logs];
+  const all = { from: '0000-01-01', to: '9999-12-31' };
+  const totalBefore = sumLogs(before, a.id, all);
+  const goalBefore = a.goal ? activitySummary(a, before, r.value.date).goal : null;
+  const daysBefore = new Set(before.map((l) => l.date));
+  const streakBefore = streaks(before, t);
+  const todayCountBefore = before.filter((l) => l.date === t).length;
+
+  const log = { ...r.value, activityId: a.id, createdAt: Date.now() };
+  save(state.backend.add('logs', log));
+
+  const after = [...before, log];
+  const amountText = formatAmount(a.type, r.value.amount);
+  const milestone = crossed(MILESTONES[a.type], totalBefore, totalBefore + r.value.amount);
+  const goalAfter = a.goal ? activitySummary(a, after, r.value.date).goal : null;
+  const newDay = !daysBefore.has(r.value.date);
+  const dayMilestone = newDay ? crossed(MILESTONES.days, daysBefore.size, daysBefore.size + 1) : null;
+
+  if (milestone) {
+    celebrate('🏅', `${a.name} 누적 ${formatAmount(a.type, milestone)}!`, '쌓아 온 기록이 이정표를 넘었어요.');
+  } else if (goalBefore && !goalBefore.met && goalAfter?.met) {
+    celebrate('🎯', `${GOAL_PERIOD_LABEL[a.goal.period]} 목표 달성!`, `${a.name} ${formatAmount(a.type, goalAfter.done)} / ${formatAmount(a.type, goalAfter.target)}`);
+  } else if (dayMilestone) {
+    celebrate('📅', `기록한 날 ${dayMilestone}일째!`, '하루하루 쌓이고 있어요.');
+  } else if (r.value.date === t && !streakBefore.todayDone && streakBefore.current >= 1) {
+    toast(`🔥 ${streakBefore.current + 1}일 연속 기록! ${a.name} ${amountText}`);
+  } else if (r.value.date === t) {
+    toast(`${a.name} ${amountText} · 오늘 ${todayCountBefore + 1}번째 기록`);
+  } else {
+    toast(`${r.value.date}에 ${a.name} ${amountText} 기록`);
+  }
   return true;
+}
+
+// 축하 화면: 큰 이모지와 문구, 종이 조각. 누르거나 잠시 뒤 사라진다
+function celebrate(emoji, title, sub) {
+  document.querySelector('.celebrate')?.remove();
+  document.getElementById('toast').classList.remove('show'); // 지난 알림과 겹치지 않게
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const box = el('div', { class: 'celebrate', role: 'status', 'aria-live': 'polite', onclick: () => box.remove() },
+    el('div', { class: 'celebrate-card' },
+      el('div', { class: 'celebrate-emoji', 'aria-hidden': 'true', text: emoji }),
+      el('div', { class: 'celebrate-title', text: title }),
+      sub && el('div', { class: 'celebrate-sub', text: sub })),
+  );
+  if (!reduce) {
+    const colors = ['#2f6fd6', '#1f8a5b', '#f0b764', '#e86f8a', '#8a6fe8'];
+    for (let i = 0; i < 36; i++) {
+      box.append(el('i', {
+        class: 'confetti',
+        'aria-hidden': 'true',
+        style: `left:${Math.random() * 100}%;background:${colors[i % colors.length]};animation-delay:${Math.random() * 0.4}s;animation-duration:${1.6 + Math.random()}s;transform:rotate(${Math.random() * 360}deg)`,
+      }));
+    }
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 2800);
+}
+
+// 기록 탭 맨 위 응원 한 줄
+function renderCheer() {
+  const t = today();
+  const s = streaks(state.logs, t);
+  const todayCount = state.logs.filter((l) => l.date === t).length;
+  const totalDays = new Set(state.logs.map((l) => l.date)).size;
+  let main;
+  let sub;
+  if (s.todayDone && s.current >= 2) { main = `🔥 ${s.current}일 연속 기록 중`; sub = `오늘 ${todayCount}건 기록했어요`; }
+  else if (s.todayDone) { main = `✅ 오늘 ${todayCount}건 기록했어요`; sub = `지금까지 ${totalDays}일 동안 기록했어요`; }
+  else if (s.current >= 1) { main = `🔥 어제까지 ${s.current}일 연속`; sub = `오늘 하나만 기록해도 ${s.current + 1}일 연속이 돼요`; }
+  else if (totalDays > 0) { main = `🌱 지금까지 ${totalDays}일 동안 기록했어요`; sub = '오늘 작은 것 하나부터 다시 이어 가요'; }
+  else { main = '🌱 첫 기록을 남겨 보세요'; sub = '아래 버튼을 한 번 누르면 시작이에요'; }
+  return el('div', { class: 'cheer' },
+    el('div', { class: 'cheer-main', text: main }),
+    el('div', { class: 'cheer-sub', text: sub }),
+    s.best > s.current && s.best >= 2 && el('div', { class: 'cheer-sub', text: `최고 연속 기록 ${s.best}일` }),
+  );
 }
 
 function undoLast(a) {
@@ -366,6 +453,10 @@ function renderStats() {
   const t = today();
   const range = periodRange(state.statsPeriod, t);
 
+  wrap.append(renderJourney(t));
+  wrap.append(renderActivityChart(t));
+  wrap.append(el('h2', { text: '기간별 합계' }));
+
   const seg = el('div', { class: 'seg', role: 'group', 'aria-label': '기간' });
   for (const p of ['week', 'month', 'all']) {
     seg.append(el('button', {
@@ -408,6 +499,16 @@ function renderStats() {
         el('div', { class: 'small muted', text: `오늘 ${formatAmount(a.type, s.day)} · 이번 주 ${formatAmount(a.type, s.week)} · 이번 달 ${formatAmount(a.type, s.month)} · 전체 ${formatAmount(a.type, s.all)}` }),
       );
       if (s.goal) card.append(renderGoal(s.goal, a.type));
+      const next = MILESTONES[a.type].find((m) => m > s.all);
+      if (next) {
+        const prev = [...MILESTONES[a.type]].reverse().find((m) => m <= s.all) ?? 0;
+        const pct = Math.round(((s.all - prev) / (next - prev)) * 100);
+        card.append(el('div', { class: 'goal' },
+          el('div', { class: 'goal-text' },
+            el('span', { text: `다음 이정표 ${formatAmount(a.type, next)}까지 ${formatAmount(a.type, next - s.all)}` }),
+            el('span', { text: `🏅 ${pct}%` })),
+          el('div', { class: 'bar milestone' }, el('i', { style: `width:${pct}%` }))));
+      }
       const spark = el('div', { class: 'spark', 'aria-label': `최근 7일 ${series.map((d) => formatAmount(a.type, d.amount)).join(', ')}` });
       for (const d of series) {
         spark.append(el('i', { class: d.amount ? 'has' : '', style: `height:${Math.max(4, Math.round((d.amount / max) * 100))}%`, title: `${d.date} ${formatAmount(a.type, d.amount)}` }));
@@ -416,6 +517,169 @@ function renderStats() {
       wrap.append(card);
     }
   }
+  return wrap;
+}
+
+// 통계 탭 맨 위: 지금까지 걸어온 길 (연속 기록, 지난주와 비교, 잔디, 이정표)
+function renderJourney(t) {
+  const wrap = el('div');
+  const s = streaks(state.logs, t);
+  const totalDays = new Set(state.logs.map((l) => l.date)).size;
+  wrap.append(el('h2', { text: '지금까지 해 온 것' }));
+  wrap.append(el('div', { class: 'tiles' },
+    el('div', { class: 'tile' }, el('b', { text: `${s.current}일` }), el('span', { text: s.todayDone || s.current === 0 ? '연속 기록' : '연속 기록 (오늘 하면 +1)' })),
+    el('div', { class: 'tile' }, el('b', { text: `${s.best}일` }), el('span', { text: '최고 연속' })),
+    el('div', { class: 'tile' }, el('b', { text: `${totalDays}일` }), el('span', { text: `기록한 날 · ${state.logs.length}건` })),
+  ));
+
+  // 지난주 같은 기간과 비교 (줄었을 때는 탓하지 않고 이번 주에 한 것을 보여 준다)
+  const w = weekCompare(state.logs, t);
+  let line;
+  if (w.thisLogs > w.lastLogs && w.lastLogs > 0) line = `👏 지난주 같은 기간보다 ${w.thisLogs - w.lastLogs}건 더 기록했어요`;
+  else if (w.thisLogs > 0 && w.lastLogs === 0) line = `👏 이번 주 ${w.thisDays}일, ${w.thisLogs}건 기록했어요`;
+  else if (w.thisLogs > 0 && w.thisLogs === w.lastLogs) line = `👍 지난주만큼 꾸준히 하고 있어요 (${w.thisLogs}건)`;
+  else if (w.thisLogs > 0) line = `이번 주 ${w.thisDays}일, ${w.thisLogs}건 기록했어요`;
+  else line = '이번 주 첫 기록을 남기면 여기에 쌓여요';
+
+  // 잔디: 최근 12주, 하루 기록 건수만큼 진하게
+  const weeks = heatmap(state.logs, t, 12);
+  const grid = el('div', { class: 'heat', role: 'img', 'aria-label': `최근 12주 동안 ${weeks.flat().filter((d) => d.count).length}일 기록` });
+  for (const week of weeks) {
+    const col = el('div', { class: 'heat-col' });
+    for (const d of week) {
+      col.append(el('i', { class: `lv${heatLevel(d.count)}${d.future ? ' future' : ''}${d.date === t ? ' today' : ''}`, title: `${d.date} · ${d.count}건` }));
+    }
+    grid.append(col);
+  }
+  wrap.append(el('div', { class: 'card' },
+    el('div', { class: 'small', text: line }),
+    el('div', { class: 'heat-wrap' },
+      el('div', { class: 'heat-days', 'aria-hidden': 'true' }, ...['월', '', '수', '', '금', '', '일'].map((x) => el('span', { text: x }))),
+      grid),
+    el('div', { class: 'heat-legend', 'aria-hidden': 'true' }, '적음', ...[0, 1, 2, 3, 4].map((n) => el('i', { class: `lv${n}` })), '많음'),
+  ));
+
+  // 이정표
+  const ms = achievedMilestones(state.activities, state.logs, state.apps);
+  const msText = (m) => (m.kind === 'days' ? `기록한 날 ${m.threshold}일` : m.kind === 'apps' ? `지원 ${m.threshold}곳` : `${m.label} ${formatAmount(m.type, m.threshold)}`);
+  const card = el('div', { class: 'card' }, el('div', { class: 'small muted', text: `달성한 이정표 ${ms.length}개` }));
+  if (ms.length === 0) card.append(el('p', { class: 'small muted', text: '기록이 쌓이면 10개, 30개, 50개… 이정표 배지가 생겨요. 기록한 날 3일이 첫 배지예요.' }));
+  else {
+    const list = el('div', { class: 'badges' });
+    for (const m of ms.slice(0, state.showAllBadges ? ms.length : 6)) {
+      list.append(el('div', { class: 'badge-item' }, el('span', { 'aria-hidden': 'true', text: '🏅' }), el('b', { text: msText(m) }), el('span', { class: 'small muted', text: m.date })));
+    }
+    card.append(list);
+    if (ms.length > 6) card.append(el('button', { class: 'btn ghost', type: 'button', text: state.showAllBadges ? '접기' : `모두 보기 (${ms.length})`, onclick: () => { state.showAllBadges = !state.showAllBadges; render(); } }));
+  }
+  wrap.append(card);
+  return wrap;
+}
+
+// 활동 하나를 일·주·월 단위 막대그래프로
+const CHART = {
+  day: { n: 14, name: '일', every: '하루', range: '최근 14일' },
+  week: { n: 12, name: '주', every: '한 주', range: '최근 12주' },
+  month: { n: 6, name: '월', every: '한 달', range: '최근 6개월' },
+};
+
+function compact(type, amount) {
+  if (type === 'time') return amount === 0 ? '0' : `${Math.round((amount / 60) * 10) / 10}시간`;
+  return String(amount);
+}
+
+function bucketName(b, unit) {
+  if (unit === 'day') return b.from;
+  if (unit === 'week') return `${b.from} ~ ${b.to}`;
+  return b.from.slice(0, 7);
+}
+
+function renderActivityChart(t) {
+  const acts = state.activities.filter((a) => !a.archived);
+  const wrap = el('div');
+  wrap.append(el('h2', { text: '활동별 그래프' }));
+  if (acts.length === 0) return wrap;
+  if (!acts.some((a) => a.id === state.chartActivity)) state.chartActivity = acts[0].id;
+  const a = acts.find((x) => x.id === state.chartActivity);
+  const unit = state.chartUnit;
+  const cfg = CHART[unit];
+  const series = bucketSeries(state.logs, a.id, t, unit, cfg.n);
+  const total = series.reduce((s, b) => s + b.amount, 0);
+  const avg = total / series.length;
+  const max = Math.max(...series.map((b) => b.amount));
+  const best = series.reduce((m, b, i) => (b.amount > series[m].amount ? i : m), 0);
+  const active = series.filter((b) => b.amount > 0).length;
+  const goal = a.goal && a.goal.period === unit ? a.goal.amount : null;
+  const top = Math.max(1, max, goal ?? 0) * 1.15; // 위쪽에 값 글자 자리
+  const pick = state.chartPick !== null && state.chartPick < series.length ? state.chartPick : series.length - 1;
+
+  const controls = el('div', { class: 'chart-controls' },
+    el('select', {
+      'aria-label': '그래프로 볼 활동',
+      onchange: (e) => { state.chartActivity = e.target.value; state.chartPick = null; render(); },
+    }, ...acts.map((x) => el('option', { value: x.id, text: x.group ? `${x.name} (${x.group})` : x.name, selected: x.id === a.id }))),
+    el('div', { class: 'seg compact', role: 'group', 'aria-label': '그래프 단위' },
+      ...['day', 'week', 'month'].map((u) => el('button', {
+        type: 'button', text: CHART[u].name, 'aria-pressed': String(unit === u),
+        onclick: () => { state.chartUnit = u; state.chartPick = null; render(); },
+      }))),
+  );
+
+  // 고른 칸 읽기 (마우스를 올리거나 누르면 바뀐다)
+  const readout = el('div', { class: 'chart-readout', 'aria-live': 'polite' });
+  const showPick = (i) => {
+    const b = series[i];
+    readout.replaceChildren(el('span', { class: 'muted', text: bucketName(b, unit) }), ' ', el('b', { text: formatAmount(a.type, b.amount) }));
+    for (const [j, bar] of bars.entries()) bar.classList.toggle('picked', j === i);
+  };
+
+  const plot = el('div', { class: 'chart-plot', role: 'img', 'aria-label': `${a.name} ${cfg.range} ${unit === 'day' ? '날짜' : unit === 'week' ? '주' : '달'}별 기록 막대그래프. 합계 ${formatAmount(a.type, total)}` });
+  // 기준선 이름은 막대 값과 겹치지 않게 그래프 위 범례에 둔다
+  const lineAt = (v, cls) => el('div', { class: `chart-line ${cls}`, style: `bottom:${(v / top) * 100}%`, 'aria-hidden': 'true' });
+  const legend = el('div', { class: 'chart-legend' });
+  if (avg > 0) {
+    plot.append(lineAt(avg, 'avg'));
+    legend.append(el('span', {}, el('i', { class: 'swatch avg' }), `평균 ${formatAmount(a.type, Math.round(avg))}`));
+  }
+  if (goal) {
+    plot.append(lineAt(goal, 'goal'));
+    legend.append(el('span', {}, el('i', { class: 'swatch goal' }), `목표 ${formatAmount(a.type, goal)}`));
+  }
+  const bars = series.map((b, i) => {
+    const showValue = b.amount > 0 && (i === best || i === series.length - 1);
+    const col = el('button', {
+      type: 'button', class: 'chart-col', 'aria-label': `${bucketName(b, unit)} ${formatAmount(a.type, b.amount)}`,
+      onmouseenter: () => showPick(i), onfocus: () => showPick(i),
+      onclick: () => { state.chartPick = i; showPick(i); },
+    },
+      el('i', { class: `chart-bar${b.amount ? '' : ' zero'}`, style: `height:${(b.amount / top) * 100}%` },
+        showValue && el('span', { class: 'chart-value', text: compact(a.type, b.amount) })),
+    );
+    return col;
+  });
+  plot.append(el('div', { class: 'chart-bars' }, ...bars));
+  plot.addEventListener('mouseleave', () => showPick(pick));
+
+  const labelEvery = series.length > 8 ? 2 : 1;
+  const xLabels = el('div', { class: 'chart-x', 'aria-hidden': 'true' },
+    ...series.map((b, i) => el('span', { text: (series.length - 1 - i) % labelEvery === 0 ? b.label : '' })));
+
+  const summary = active === 0
+    ? `${cfg.range} 동안 아직 기록이 없어요.`
+    : `${cfg.range} 합계 ${formatAmount(a.type, total)} · ${cfg.every} 평균 ${formatAmount(a.type, Math.round(avg))} · ${cfg.n}칸 중 ${active}칸 기록`;
+
+  const table = el('details', { class: 'chart-table' },
+    el('summary', { text: '표로 보기' }),
+    el('table', {},
+      el('thead', {}, el('tr', {}, el('th', { text: unit === 'day' ? '날짜' : unit === 'week' ? '주' : '달' }), el('th', { text: '기록' }))),
+      el('tbody', {}, ...[...series].reverse().map((b) => el('tr', {}, el('td', { text: bucketName(b, unit) }), el('td', { text: formatAmount(a.type, b.amount) }))))));
+
+  wrap.append(el('div', { class: 'card' },
+    controls,
+    el('div', { class: 'small muted chart-summary', text: summary }),
+    active > 0 && series[best].amount > 0 && el('div', { class: 'small', text: `🏆 가장 많이 한 ${cfg.name === '일' ? '날' : cfg.name === '주' ? '주' : '달'}: ${bucketName(series[best], unit)} (${formatAmount(a.type, series[best].amount)})` }),
+    el('div', { class: 'chart-head' }, readout, legend), plot, xLabels, table));
+  showPick(pick);
   return wrap;
 }
 
@@ -473,9 +737,17 @@ function renderAppForm(app) {
       e.preventDefault();
       const r = normalizeApplication(formValues(form));
       if (!r.ok) { err.textContent = r.error; err.hidden = false; return; }
-      if (app) save(state.backend.update('apps', app.id, { ...r.value, updatedAt: Date.now() }));
-      else save(state.backend.add('apps', { ...r.value, createdAt: Date.now(), updatedAt: Date.now() }));
-      toast(app ? '지원 기록을 고쳤어요' : '지원 기록을 추가했어요');
+      if (app) {
+        save(state.backend.update('apps', app.id, { ...r.value, updatedAt: Date.now() }));
+        toast('지원 기록을 고쳤어요');
+      } else {
+        const n = state.apps.length;
+        save(state.backend.add('apps', { ...r.value, createdAt: Date.now(), updatedAt: Date.now() }));
+        const m = crossed(MILESTONES.apps, n, n + 1);
+        if (m === 1) celebrate('📨', '첫 지원 기록!', '시작한 것 자체가 큰 한 걸음이에요.');
+        else if (m) celebrate('📨', `지원 ${m}곳 달성!`, '도전한 만큼 기회가 늘어나요.');
+        else toast(`지원 기록을 추가했어요 · 지금까지 ${n + 1}곳`);
+      }
       state.editingApp = null;
       render();
     },
@@ -659,6 +931,7 @@ document.getElementById('nav').addEventListener('click', (e) => {
   state.openForm = null;
   state.editingActivity = null;
   state.editingApp = null;
+  state.chartPick = null; // 그래프는 다시 들어오면 최근 칸을 보여 준다
   if (state.tab === 'record' && state.date > today()) state.date = today();
   render();
   window.scrollTo(0, 0);
